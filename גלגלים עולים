@@ -1,0 +1,250 @@
+<!DOCTYPE html>
+<html lang="he" dir="rtl">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>המשחק המגניב</title>
+  <style>
+    body {
+      margin: 0;
+      font-family: Arial, sans-serif;
+      background: linear-gradient(#1e3c72, #2a5298);
+      color: white;
+      text-align: center;
+      min-height: 100vh;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+    }
+    h1 { margin: 10px 0; }
+    #info { font-size: 20px; margin-bottom: 10px; }
+    canvas {
+      background: #87ceeb;
+      border: 4px solid white;
+      border-radius: 10px;
+      cursor: pointer;
+      max-width: 95vw;
+      height: auto;
+    }
+    button {
+      margin-top: 10px;
+      font-size: 20px;
+      padding: 8px 20px;
+      border: none;
+      border-radius: 8px;
+      background: #ffcc00;
+      cursor: pointer;
+    }
+  </style>
+</head>
+<body>
+  <div id="gate" style="position:fixed;inset:0;background:#1e3c72;display:flex;flex-direction:column;align-items:center;justify-content:center;z-index:10">
+    <h1>🎯 כניסה למשחק</h1>
+    <input id="gUser" placeholder="שם משתמש" style="font-size:20px;padding:6px;margin:4px">
+    <input id="gPass" type="password" placeholder="סיסמה" style="font-size:20px;padding:6px;margin:4px">
+    <div>
+      <button id="gLogin">התחברות</button>
+      <button id="gRegister">הרשמה</button>
+    </div>
+    <p id="gMsg"></p>
+  </div>
+  <h1>🎯 לחץ על הכדורים!</h1>
+  <div id="info">ניקוד: <span id="score">0</span> | שיא: <span id="best">0</span> | זמן: <span id="time">30</span></div>
+  <canvas id="game" width="600" height="400"></canvas>
+  <button id="restart">התחל משחק חדש</button>
+  <button id="logout">התנתקות</button>
+
+  <div id="account">
+    <input id="username" placeholder="שם משתמש">
+    <input id="password" type="password" placeholder="סיסמה">
+    <button id="register">הרשמה</button>
+    <button id="login">התחברות</button>
+    <p id="status"></p>
+  </div>
+  <h3>טבלת שיאים</h3>
+  <ol id="board"></ol>
+
+  <script>
+    const canvas = document.getElementById("game");
+    const ctx = canvas.getContext("2d");
+    const scoreEl = document.getElementById("score");
+    const bestEl = document.getElementById("best");
+    const timeEl = document.getElementById("time");
+    const restartBtn = document.getElementById("restart");
+
+    let best = 0;
+    let token = localStorage.getItem("token") || "";
+    const statusEl = document.getElementById("status");
+    const boardEl = document.getElementById("board");
+
+    async function api(url, data) {
+      const res = await fetch(url, {
+        method: data ? "POST" : "GET",
+        headers: { "Content-Type": "application/json", Authorization: "Bearer " + token },
+        body: data ? JSON.stringify(data) : undefined
+      });
+      return res.json();
+    }
+
+    async function loadBoard() {
+      const data = await api("/api/best");
+      best = data.mine;
+      bestEl.textContent = best;
+      boardEl.innerHTML = "";
+      data.top.forEach(p => {
+        const li = document.createElement("li");
+        li.textContent = p.name + " - " + p.best;
+        boardEl.appendChild(li);
+      });
+      statusEl.textContent = data.username ? "מחובר בתור: " + data.username : "לא מחובר - הניקוד לא יישמר";
+    }
+
+    async function sendAccount(url) {
+      const data = await api(url, {
+        username: document.getElementById("username").value,
+        password: document.getElementById("password").value
+      });
+      if (data.error) { statusEl.textContent = data.error; return; }
+      if (data.token) {
+        token = data.token;
+        localStorage.setItem("token", token);
+      }
+      statusEl.textContent = "הצלחה!";
+      loadBoard();
+    }
+
+    document.getElementById("register").addEventListener("click", () => sendAccount("/api/register").then(() => sendAccount("/api/login")));
+    document.getElementById("login").addEventListener("click", () => sendAccount("/api/login"));
+
+    // מסך הכניסה: המשחק חסום עד שמתחברים
+    const gate = document.getElementById("gate");
+    const gMsg = document.getElementById("gMsg");
+    async function gateAccount(url) {
+      const data = await api(url, {
+        username: document.getElementById("gUser").value,
+        password: document.getElementById("gPass").value
+      });
+      if (data.error) { gMsg.textContent = data.error; return; }
+      if (data.token) {
+        token = data.token;
+        localStorage.setItem("token", token);
+        gate.style.display = "none";
+        loadBoard();
+      } else if (data.ok) {
+        gateAccount("/api/login");
+      }
+    }
+    document.getElementById("gLogin").addEventListener("click", () => gateAccount("/api/login"));
+    document.getElementById("gRegister").addEventListener("click", () => gateAccount("/api/register"));
+
+    document.getElementById("logout").addEventListener("click", () => {
+      token = "";
+      localStorage.removeItem("token");
+      running = false;
+      clearInterval(timerId);
+      balls = [];
+      draw();
+      gMsg.textContent = "התנתקת. אפשר להתחבר שוב.";
+      gate.style.display = "flex";
+      loadBoard();
+    });
+
+    if (token) {
+      gate.style.display = "none";
+    }
+    loadBoard();
+
+    let score = 0, timeLeft = 30, balls = [], running = false, timerId, lastTime;
+
+    function randomBall() {
+      const colors = ["#ff4757", "#2ed573", "#ffa502", "#ff6b81", "#eccc68", "#7bed9f"];
+      return {
+        x: Math.random() * (canvas.width - 80) + 40,
+        y: canvas.height + 40,
+        r: 20 + Math.random() * 20,
+        speed: 80 + Math.random() * 120,
+        color: colors[Math.floor(Math.random() * colors.length)]
+      };
+    }
+
+    function reset() {
+      score = 0;
+      timeLeft = 30;
+      balls = [];
+      running = true;
+      scoreEl.textContent = score;
+      timeEl.textContent = timeLeft;
+      clearInterval(timerId);
+      timerId = setInterval(() => {
+        timeLeft--;
+        timeEl.textContent = timeLeft;
+        if (timeLeft <= 0) endGame();
+      }, 1000);
+      lastTime = performance.now();
+      requestAnimationFrame(loop);
+    }
+
+    function endGame() {
+      running = false;
+      clearInterval(timerId);
+      if (token) {
+        api("/api/score", { score }).then(loadBoard);
+      }
+      draw();
+      ctx.fillStyle = "rgba(0,0,0,0.6)";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.fillStyle = "white";
+      ctx.font = "bold 40px Arial";
+      ctx.textAlign = "center";
+      ctx.fillText("הזמן נגמר!", canvas.width / 2, canvas.height / 2 - 20);
+      ctx.font = "24px Arial";
+      ctx.fillText("הניקוד שלך: " + score, canvas.width / 2, canvas.height / 2 + 20);
+    }
+
+    function loop(now) {
+      if (!running) return;
+      const dt = (now - lastTime) / 1000;
+      lastTime = now;
+
+      if (Math.random() < 0.04) balls.push(randomBall());
+
+      balls.forEach(b => b.y -= b.speed * dt);
+      balls = balls.filter(b => b.y + b.r > 0);
+
+      draw();
+      requestAnimationFrame(loop);
+    }
+
+    function draw() {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      balls.forEach(b => {
+        ctx.beginPath();
+        ctx.arc(b.x, b.y, b.r, 0, Math.PI * 2);
+        ctx.fillStyle = b.color;
+        ctx.fill();
+        ctx.strokeStyle = "white";
+        ctx.lineWidth = 3;
+        ctx.stroke();
+      });
+    }
+
+    canvas.addEventListener("click", e => {
+      if (!running) return;
+      const rect = canvas.getBoundingClientRect();
+      const x = (e.clientX - rect.left) * (canvas.width / rect.width);
+      const y = (e.clientY - rect.top) * (canvas.height / rect.height);
+      for (let i = balls.length - 1; i >= 0; i--) {
+        const b = balls[i];
+        if (Math.hypot(b.x - x, b.y - y) <= b.r) {
+          balls.splice(i, 1);
+          score += 10;
+          scoreEl.textContent = score;
+          break;
+        }
+      }
+    });
+
+    restartBtn.addEventListener("click", reset);
+    draw();
+  </script>
+</body>
